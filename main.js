@@ -37,7 +37,7 @@ function createWindow() {
     backgroundColor: '#050507', title: 'Casing Design', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false }
   });
-  win.loadFile(path.join(__dirname, 'app', 'graphical.html'));
+  win.loadFile(path.join(__dirname, 'app', 'index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
 }
 Menu.setApplicationMenu(null);
