@@ -1,0 +1,36 @@
+{
+  "name": "casing-design",
+  "productName": "Casing Design",
+  "version": "1.0.0",
+  "description": "Casing design: graphical method + theoretical (API 5C2 / 5C3)",
+  "main": "main.js",
+  "author": "Casing Design",
+  "scripts": {
+    "vendor": "node scripts/vendor.js",
+    "start": "npm run vendor && electron .",
+    "dist": "npm run vendor && electron-builder --win --publish never"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "xlsx": "0.18.5",
+    "pdfjs-dist": "3.11.174",
+    "tesseract.js": "5.1.1",
+    "tesseract.js-core": "^5.1.0",
+    "@tesseract.js-data/eng": "^1.0.0"
+  },
+  "build": {
+    "appId": "com.casingdesign.app",
+    "productName": "Casing Design",
+    "files": ["main.js", "preload.js", "app/**/*", "package.json"],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ]
+    },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true },
+    "artifactName": "${productName}-${version}-${target}.${ext}"
+  }
+}

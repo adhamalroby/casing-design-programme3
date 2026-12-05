@@ -1,0 +1,17 @@
+{
+  "name": "casing-design-graphical-method",
+  "version": "1.0.0",
+  "description": "Casing design - graphical method (collapse, burst, tension)",
+  "main": "main.js",
+  "author": "",
+  "license": "MIT",
+  "scripts": { "start": "electron .", "dist": "electron-builder --win portable nsis --publish never" },
+  "devDependencies": { "electron": "^31.0.0", "electron-builder": "^24.13.3" },
+  "build": {
+    "appId": "com.example.casingdesign",
+    "productName": "Casing Design",
+    "files": ["index.html", "main.js", "manifest.json", "sw.js", "icon.png", "icon-192.png", "icon-512.png"],
+    "win": { "icon": "icon.png", "target": ["portable", "nsis"] },
+    "directories": { "output": "dist" }
+  }
+}
