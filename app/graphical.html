@@ -258,6 +258,53 @@ function enumerate(P, cands) {
     }
   };
   if (maxS >= 3) for (const p of pairs) if (p.last && CSD - p.K >= ml) { extend([[p.a, 0, p.J], [p.b, p.J, p.K]]); if (capped) break; }
+  // ---- extra search (bottom-up, tension-aware) ----
+  // Any grade may go in any section as long as it passes collapse at the section bottom, burst at the section top
+  // and tension (mud weight below + shock + bending vs governing strength). Section tops are tried at the longest
+  // feasible length and at every critical depth (burst-start / max-collapse depths of the pool), so two grades that
+  // both pass can share an interval instead of jumping straight to the heaviest pipe.
+  {
+    const seen = new Set(raw.map(r => r.map(x => x[0].id + '@' + Math.round(x[1]) + '-' + Math.round(x[2])).join('|')));
+    const crit = new Set();
+    for (const c of use) { if (c.M > TOL && c.M < CSD) crit.add(Math.round(c.M * 100) / 100); if (c.L > TOL && c.L < CSD) crit.add(Math.round(c.L * 100) / 100); }
+    const D = [...crit].sort((a, b) => a - b);
+    const BF = Ld.BF, shockOn = P.shock ? P.shockCoef : 0;
+    let added = 0; const CAP2 = 40000;
+    const minW = Math.min(...use.map(c => c.w));
+    let best = Infinity;                       // lightest string known so far (weight in air)
+    for (const r of raw) { const w = r.reduce((t, x) => t + (x[2] - x[1]) * x[0].w, 0); if (w < best) best = w; }
+    const SLACK = 1.01;                        // strings heavier than 12% above the lightest are not worth listing
+    const dfs = (z, cum, chain, wAir) => {     // chain is bottom-up: [c, top, bot]
+      if (added >= CAP2) { capped = true; return; }
+      if (wAir + z * minW > best * SLACK) return;
+      const n = chain.length, last = n ? chain[n - 1][0] : null;
+      for (const c of use) {
+        if (c === last || c.L < z - TOL) continue;
+        const sh = P.shock ? shockOn * c.w : 0, bd = P.bending ? P.bendCoef * P.OD * c.w * P.dogleg : 0;
+        const wb = c.w * BF;
+        const lenMax = wb > 0 ? (c.gov * 1000 / P.Nt - cum - sh - bd) / wb : Infinity;
+        if (!(lenMax > TOL)) continue;
+        const tMin = Math.max(c.M, z - lenMax, 0);
+        const tops = new Set();
+        if (tMin <= TOL) tops.add(0); else tops.add(tMin);
+        for (const d of D) if (d > tMin + TOL && d <= z - ml + TOL) tops.add(d);
+        for (const t0 of tops) {
+          const t = t0 <= TOL ? 0 : t0, len = z - t;
+          if (len < ml - TOL && !(t === 0 && len > TOL)) continue;
+          const ch = chain.concat([[c, t, z]]);
+          if (t === 0) {
+            if (ch.length > maxS) continue;
+            const secs = ch.slice().reverse();
+            const key = secs.map(x => x[0].id + '@' + Math.round(x[1]) + '-' + Math.round(x[2])).join('|');
+            if (!seen.has(key)) { seen.add(key); raw.push(secs); added++; const w = wAir + len * c.w; if (w < best) best = w; }
+          } else if (ch.length + 1 <= maxS && t >= ml - TOL) {
+            dfs(t, cum + len * wb, ch, wAir + len * c.w);
+          }
+        }
+      }
+    };
+    dfs(CSD, 0, [], 0);
+  }
   const minGr = P.mode === 'SINGLE' ? 1 : P.minGrades;
   const designs = raw.map((secs, idx) => evaluate(secs, idx, P, Ld, minGr));
   return { Ld, designs, poolSize: pool.length, usableSize: use.length, capped };
@@ -344,7 +391,7 @@ function valid(){const m=[];
   if(S.CSD>S.TD&&S.casingType!=='PRODUCTION')m.push('CSD is deeper than TD.');
   return m;}
 function calc(){
-  errs=valid(); const P=toP();
+  fixCols(); errs=valid(); const P=toP();
   const g0=[...new Set(DB.rows.filter(r=>r[0]===S.od).map(r=>r[2]))];
   if(!g0.includes(S.singleGrade))S.singleGrade=g0[0];
   P.singleGrade=S.singleGrade;
@@ -378,6 +425,9 @@ function paint(){ // refresh dynamic parts without touching the inputs
 // ---------- design page ----------
 function fld(k,t,opt={}){const v=S[k]===null||S[k]===undefined?'':S[k];return `<label${opt.w?' class="w"':''} data-row="${k}"><span class="lt">${t}</span>${ib(opt.info||k)}<input type="number" step="any" data-k="${k}" value="${v}"${opt.ph?` placeholder="${opt.ph}"`:''}></label>`;}
 function sel_(k,t,opts,opt={}){return `<label${opt.w===false?'':' class="w"'} data-row="${k}"><span class="lt">${t}</span>${ib(opt.info||k)}<select data-s="${k}">${opts.map(([v,n])=>`<option value="${esc(v)}" ${String(S[k])===String(v)?'selected':''}>${esc(n)}</option>`).join('')}</select></label>`;}
+function colsWithData(kind){const isB=kind==='burst',H=isB?DB.burstH:DB.jointH,base=isB?5:12,rs=DB.rows.filter(r=>r[0]===S.od);
+  const ok=H.map((h,i)=>i).filter(i=>rs.some(r=>isNum(r[base+i])));return ok.length?ok:H.map((h,i)=>i);}
+function fixCols(){['burst','joint'].forEach(k=>{const key=k==='burst'?'burstCol':'jointCol',ok=colsWithData(k);if(!ok.includes(Number(S[key])))S[key]=ok[0];S[key]=Number(S[key]);});}
 function designView(){
   if(S.sub==='expl'){ $('#pg').innerHTML=explanation(); return; }
   const g=Object.entries({PPG:'ppg (lb/gal)',PCF:'lb/ft3 (pcf)',SG:'specific gravity (SG)'});
@@ -396,8 +446,8 @@ function designView(){
    <div class="card"><h2>Design factors and rules</h2><div class="f">
      ${fld('Nc','Collapse factor Nc')}${fld('Ni','Burst factor Ni')}${fld('Nt','Tension factor Nt')}${fld('minLen','Minimum section length (ft)')}
      ${sel_('maxSec','Maximum sections',[[0,'Open (no limit)'],[1,'1'],[2,'2'],[3,'3'],[4,'4'],[5,'5'],[6,'6']],{info:'maxSec',w:false})}${fld('minGrades','Min. different grades',{info:'minGr'})}
-     ${sel_('burstCol','Internal yield type (burst rating)',DB.burstH.map((h,i)=>[i,h.replace(' (psi)','')]),{info:'burst'})}
-     ${sel_('jointCol','Joint strength type',DB.jointH.map((h,i)=>[i,h.replace(' (1,000 lbf)','')]),{info:'joint'})}
+     ${sel_('burstCol','Internal yield type (burst rating)',colsWithData('burst').map(i=>[i,DB.burstH[i].replace(' (psi)','')]),{info:'burst'})}
+     ${sel_('jointCol','Joint strength type',colsWithData('joint').map(i=>[i,DB.jointH[i].replace(' (1,000 lbf)','')]),{info:'joint'})}
      ${sel_('jointMissing','Joint strength not tabulated',[['EXCLUDE','EXCLUDE the weight'],['BODY','USE PIPE BODY']],{info:'jm'})}
      <div id="avail" style="grid-column:1/-1"></div>
      ${sel_('buoyancy','Apply buoyancy to tension',[[true,'YES'],[false,'NO']],{info:'buoy',w:false})}
@@ -449,7 +499,7 @@ function uiState(){
 function paintChips(){
   const box=$('#cChips'); if(!box)return;
   if(S.mode==='SINGLE'){box.style.display='none';return;} box.style.display='';
-  const groups=[],idx={}; cands.forEach(c=>{if(!(c.g in idx)){idx[c.g]=groups.length;groups.push({g:c.g,items:[]});}groups[idx[c.g]].items.push(c);});
+  const groups=[],idx={}; cands.filter(c=>c.complete).forEach(c=>{if(!(c.g in idx)){idx[c.g]=groups.length;groups.push({g:c.g,items:[]});}groups[idx[c.g]].items.push(c);});
   const multi=S.mode==='MULTI';
   box.innerHTML=`<h2>${multi?'Allowed casing (grade and weight)':'Auto design - grade filter'}</h2><div class="gh"><button class="btn sm" data-a="all">${multi?'Select all usable':'Include all'}</button><button class="btn sm" data-a="none">${multi?'Clear':'Remove all'}</button><span class="small">${res?`${res.poolSize} in the pool, ${res.usableSize} usable with these loads`:''}</span></div>`+
    groups.map(gr=>`<div class="chips"><i data-g="${esc(gr.g)}" style="cursor:pointer" title="Toggle the whole grade">${esc(gr.g)}</i>${gr.items.map(c=>{const key=c.g+'|'+c.w;let cl='chip',t='';
@@ -480,7 +530,7 @@ function paintDesign(){
   if(!d){ $('#cFinal').innerHTML=`<h2>Final design</h2><div class="note">No string passes collapse, burst and tension with these inputs. Allow more grades / weights, or change the design factors.</div>`; $('#cChecks').innerHTML='';$('#cAuto').innerHTML=''; return; }
   const P=toP(), ok=d.pass;
   $('#cFinal').innerHTML=`<h2>Final design - Design ${d.rank}${d.tieWith?`<span class="tie">same weight as #${d.tieWith}</span>`:''}<span class="pill ${ok?'ok':'bad'}"><i></i>${ok?'All sections verified':'Needs revision'}</span></h2>${dpick()}
-   <div class="sc"><table><thead><tr><th class="l">Section</th><th>Grade</th><th>Weight (lb/ft)</th><th>Length (ft)</th><th>Top (ft)</th><th>Bottom (ft)</th><th>Tension in air (lbf)</th><th>Total tension (lbf)</th><th>Strength (lbf)</th><th>SF</th><th>Status</th></tr></thead><tbody>`+
+   <div class="sc"><table><thead><tr><th class="l">Section</th><th>Grade</th><th>Weight (lb/ft)</th><th>Length (ft)</th><th>Top (ft)</th><th>Bottom (ft)</th><th>Section weight in air (lbf)</th><th>Total tension in mud (lbf)</th><th>Strength (lbf)</th><th>SF = strength / tension in mud</th><th>Status</th></tr></thead><tbody>`+
    d.sections.map((s,i)=>`<tr><td class="l">${i+1}</td><td>${esc(s.c.g)}</td><td>${s.c.w}</td><td>${fmt(s.len)}</td><td>${fmt(s.top)}</td><td>${fmt(s.bot)}</td><td>${fmt(s.air)}</td><td>${fmt(s.total)}</td><td>${fmt(s.strength)}</td><td>${s.sf.toFixed(2)}</td><td>${stat(s.sf>=P.Nt&&s.collOK&&s.burstOK)}</td></tr>`).join('')+
    `</tbody></table></div><p class="sub" style="margin:10px 0 0">Total weight in air <b>${fmt(d.weight)} lb</b> &middot; minimum tension safety factor <b>${d.minSF.toFixed(2)}</b> (required ${P.Nt}) &middot; ${d.grades} different grade(s).</p>`;
   $('#cChecks').innerHTML=`<h2>Collapse, burst and tension check</h2><div class="sc"><table><thead><tr><th class="l">Section</th><th>Collapse load at bottom (psi)</th><th>Allowable collapse (psi)</th><th></th><th>Max burst load (psi)</th><th>Allowable burst (psi)</th><th></th><th>Tension SF</th><th>Required</th><th></th></tr></thead><tbody>`+
@@ -533,7 +583,7 @@ function guideBody(){return `
 <section class="ex card"><h2>Collapse line</h2><p>Casing assumed empty at the shoe. Collapse load = external pressure: <code>Pc = K x MW x depth</code> (zero at surface). <code>K = 0.052</code> for ppg, <code>1/144</code> for lb/ft3, <code>0.433</code> for SG. Allowable collapse = API collapse resistance / Nc.</p></section>
 <section class="ex card"><h2>Burst line - surface and intermediate casing</h2><p><code>Bs = Pf - G x TD</code> at surface (external pressure zero) and <code>Bc = Pf - G x (TD - CSD) - K x MW x CSD</code> at the shoe. Allowable burst = API internal yield / Ni.</p></section>
 <section class="ex card"><h2>Burst line - production casing</h2><p><code>Bs = Pf - G x CSD</code> and <code>Bc = Bs + K x rho_p x CSD - K x Mw x CSD</code>, with rho_p the packer fluid and Mw the back-up fluid outside the casing.</p></section>
-<section class="ex card"><h2>Tension</h2><p>Weight in air of each section and everything below it, times the buoyancy factor <code>BF = 1 - MW / steel density</code>; plus the shock load <code>3200 x Wn</code> and, if used, the bending force <code>63 x OD x Wn x dogleg</code>. Safety factor = min(pipe body, joint strength) / total tension, at least Nt.</p></section>
+<section class="ex card"><h2>Tension</h2><p>Weight in air of each section and everything below it, times the buoyancy factor <code>BF = 1 - MW / steel density</code>; plus the shock load <code>3200 x Wn</code> and, if used, the bending force <code>63 x OD x Wn x dogleg</code>. Safety factor = min(pipe body, joint strength) / total tension <b>in mud</b> (buoyant weight + shock + bending; the air weight is never used for the SF), at least Nt.</p></section>
 <section class="ex card"><h2>How the strings are built</h2><p>Each grade is usable from its <b>burst start depth</b> (where the burst load line drops below its allowable burst) down to its <b>maximum collapse depth</b> (where the collapse load line reaches its allowable collapse). Sections are cut at those crossings, as on the graph of the lecture. Every string that passes collapse, burst and tension is ranked by weight; equal weights are all kept.</p></section>`;}
 
 // ---------- chart ----------
